@@ -7,6 +7,7 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const crypto = require('crypto');
 
 const app = express();
 app.use(express.json());
@@ -15,11 +16,32 @@ app.use(cors({ origin: process.env.ALLOWED_ORIGIN || '*' }));
 const {
   ULTRAMSG_INSTANCE_ID,
   ULTRAMSG_TOKEN,
+  OTP_SECRET,
   PORT = 3000,
 } = process.env;
 
 if (!ULTRAMSG_INSTANCE_ID || !ULTRAMSG_TOKEN) {
   console.warn('⚠️  ULTRAMSG_INSTANCE_ID أو ULTRAMSG_TOKEN غير موجودين في .env — الإرسال سيفشل حتى تضيفهم.');
+}
+if (!OTP_SECRET) {
+  console.warn('⚠️  OTP_SECRET غير موجود في .env — لازم يكون نفس القيمة بالضبط بباك-إند الأمين (amin-backend) حتى تقبل التسجيل.');
+}
+
+/* ------------------------------------------------------------
+   بعد نجاح التحقق من الرمز، نصدر "بصمة تحقق" (verifyToken) مربوطة
+   برقم الهاتف ووقت انتهاء صلاحية، وموقّعة بمفتاح سري مشترك (OTP_SECRET)
+   مع باك-إند الأمين. هذا يثبت لباك-إند الأمين إن الرقم فعلاً تحقق منه
+   عبر واتساب، وما يقدر أي طرف يزوّر هذا الإثبات بدون معرفة المفتاح.
+   ------------------------------------------------------------ */
+const VERIFY_TOKEN_TTL_MS = 10 * 60 * 1000; // 10 دقائق كافية لإكمال التسجيل
+
+function issueVerifyToken(phone) {
+  const expiresAt = Date.now() + VERIFY_TOKEN_TTL_MS;
+  const sig = crypto
+    .createHmac('sha256', OTP_SECRET || 'dev-secret-change-me')
+    .update(`${phone}:${expiresAt}`)
+    .digest('hex');
+  return `${expiresAt}.${sig}`;
 }
 
 /* ------------------------------------------------------------
@@ -132,7 +154,8 @@ app.post('/api/otp/verify', (req, res) => {
   }
 
   otpStore.delete(phone); // الرمز يُستهلك بعد نجاح التحقق (استخدام لمرة واحدة)
-  return res.json({ ok: true, message: 'تم التحقق من الرقم بنجاح' });
+  const verifyToken = issueVerifyToken(phone);
+  return res.json({ ok: true, message: 'تم التحقق من الرقم بنجاح', verifyToken });
 });
 
 app.get('/health', (_req, res) => res.json({ ok: true }));
